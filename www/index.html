@@ -1,45 +1,215 @@
-name: Build CineBooth APK (With Background Alarms)
-on:
-  workflow_dispatch:
-  push:
-    branches: [ main ]
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>CineBooth Ops</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/tone@14.8.49/build/Tone.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-5 select-none">
+  <div class="max-w-md mx-auto space-y-5">
+    <header class="border-b border-slate-800 pb-3">
+      <h1 class="text-2xl font-bold tracking-tight text-amber-400">CineBooth Ops</h1>
+      <p class="text-xs text-slate-400">Shift Alarms &amp; Booth Wake-Up Console</p>
+    </header>
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-sm font-medium">Local Alarm Engine</span>
+        <span id="statusBadge" class="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300">Checking…</span>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <button id="enableBtn" type="button" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold py-2.5 px-3 rounded-lg text-sm">
+          Enable Alerts
+        </button>
+        <button id="test10sBtn" type="button" class="bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold py-2.5 px-3 rounded-lg text-sm">
+          🔒 Test 10s Lock-Screen Alert
+        </button>
+      </div>
+    </section>
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <h2 class="text-sm font-semibold text-slate-200">Schedule Shift Wake-Up</h2>
+      <div class="flex gap-2">
+        <input id="labelInput" type="text" placeholder="e.g. Night Shift / Screen Check"
+          class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+        <input id="timeInput" type="time"
+          class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+      </div>
+      <button id="addAlarmBtn" type="button" class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 rounded-lg text-sm">
+        Add Shift Alarm
+      </button>
+    </section>
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+    <section class="space-y-2">
+      <h2 class="text-xs uppercase tracking-wider text-slate-400">Saved Alarms</h2>
+      <ul id="alarmList" class="space-y-2"></ul>
+    </section>
+  </div>
 
-      - name: Initialize Capacitor & Install Local Notifications
-        run: |
-          npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/local-notifications
-          npx cap init "CineBooth Ops" "com.cinebooth.ops" --web-dir=www
-          npx cap add android
-          npx cap sync android
+  <script>
+    const STORAGE_KEY = "cinebooth_ops_alarms_v1";
+    const statusBadge = document.getElementById("statusBadge");
+    const alarmList = document.getElementById("alarmList");
 
-      - name: Inject Android Alarm & Notification Permissions
-        run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's/<uses-permission android:name="android.permission.INTERNET" \/>/<uses-permission android:name="android.permission.INTERNET" \/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" \/>\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" \/>\n    <uses-permission android:name="android.permission.USE_EXACT_ALARM" \/>\n    <uses-permission android:name="android.permission.VIBRATE" \/>\n    <uses-permission android:name="android.permission.WAKE_LOCK" \/>/' "$MANIFEST"
+    function getCapacitorNotifications() {
+      const cap = window.Capacitor;
+      if (cap && cap.Plugins && cap.Plugins.LocalNotifications) {
+        return cap.Plugins.LocalNotifications;
+      }
+      return null;
+    }
 
-      - name: Build Debug APK
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug
+    function loadAlarms() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      } catch {
+        return [];
+      }
+    }
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: CineBooth-Ops-Alarms-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+    function saveAlarms(alarms) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(alarms));
+    }
+
+    async function playToneFallback() {
+      try {
+        if (window.Tone) {
+          await Tone.start();
+          const synth = new Tone.Synth().toDestination();
+          synth.triggerAttackRelease("A5", "0.25");
+        }
+      } catch {}
+    }
+
+    async function requestPermissions() {
+      const ln = getCapacitorNotifications();
+      if (ln) {
+        const res = await ln.requestPermissions();
+        const granted = res.display === "granted";
+        statusBadge.textContent = granted ? "Native Ready" : "Permission Denied";
+        return granted;
+      }
+      if ("Notification" in window) {
+        const perm = await Notification.requestPermission();
+        statusBadge.textContent = perm === "granted" ? "Web Ready" : "Denied";
+        return perm === "granted";
+      }
+      statusBadge.textContent = "Fallback Only";
+      return false;
+    }
+
+    async function scheduleLocalAlarm({ id, title, body, atDate }) {
+      const ln = getCapacitorNotifications();
+      if (ln) {
+        await ln.schedule({
+          notifications: [{
+            id,
+            title,
+            body,
+            schedule: { at: atDate, allowWhileIdle: true },
+            sound: "default"
+          }]
+        });
+      } else {
+        const delay = Math.max(0, atDate.getTime() - Date.now());
+        setTimeout(() => {
+          playToneFallback();
+          if ("Notification" in window && Notification.permission === "granted") {
+            new Notification(title, { body });
+          }
+        }, delay);
+      }
+    }
+
+    function renderAlarms() {
+      const alarms = loadAlarms();
+      alarmList.innerHTML = "";
+      if (!alarms.length) {
+        alarmList.innerHTML = '<li class="text-xs text-slate-500 bg-slate-900/60 border border-slate-800/70 rounded-lg p-3">No shift alarms scheduled yet.</li>';
+        return;
+      }
+      for (const a of alarms) {
+        const li = document.createElement("li");
+        li.className = "flex items-center justify-between bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5";
+        li.innerHTML = `
+          <div>
+            <div class="text-sm font-semibold text-amber-300">${a.time}</div>
+            <div class="text-xs text-slate-400">${a.label || "Booth Shift"}</div>
+          </div>
+          <button data-id="${a.id}" class="del-btn text-xs px-2.5 py-1 rounded bg-rose-950 text-rose-300 border border-rose-800">Delete</button>
+        `;
+        alarmList.appendChild(li);
+      }
+    }
+
+    document.getElementById("enableBtn").addEventListener("click", async () => {
+      await requestPermissions();
+      await playToneFallback();
+    });
+
+    document.getElementById("test10sBtn").addEventListener("click", async () => {
+      await requestPermissions();
+      const atDate = new Date(Date.now() + 10000);
+      await scheduleLocalAlarm({
+        id: Math.floor(Date.now() % 2147483647),
+        title: "CineBooth Ops — Wake Check",
+        body: "10-second lock-screen alarm test triggered.",
+        atDate
+      });
+      statusBadge.textContent = "Test Armed (10s)";
+    });
+
+    document.getElementById("addAlarmBtn").addEventListener("click", async () => {
+      const label = document.getElementById("labelInput").value.trim() || "Booth Shift";
+      const time = document.getElementById("timeInput").value;
+      if (!time) return;
+
+      await requestPermissions();
+      const [hh, mm] = time.split(":").map(Number);
+      const now = new Date();
+      const atDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0);
+      if (atDate <= now) atDate.setDate(atDate.getDate() + 1);
+
+      const id = Math.floor(Date.now() % 2147483647);
+      const alarms = loadAlarms();
+      alarms.push({ id, label, time });
+      saveAlarms(alarms);
+      renderAlarms();
+
+      await scheduleLocalAlarm({
+        id,
+        title: `CineBooth Ops — ${label}`,
+        body: `Scheduled shift alarm for ${time}`,
+        atDate
+      });
+      statusBadge.textContent = `Armed ${time}`;
+    });
+
+    alarmList.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".del-btn");
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      const alarms = loadAlarms().filter(a => a.id !== id);
+      saveAlarms(alarms);
+      renderAlarms();
+      const ln = getCapacitorNotifications();
+      if (ln) {
+        try { await ln.cancel({ notifications: [{ id }] }); } catch {}
+      }
+    });
+
+    (async () => {
+      const ln = getCapacitorNotifications();
+      if (ln) {
+        const res = await ln.checkPermissions();
+        statusBadge.textContent = res.display === "granted" ? "Native Ready" : "Tap Enable";
+      } else {
+        statusBadge.textContent = "Browser Mode";
+      }
+      renderAlarms();
+    })();
+  </script>
+</body>
+</html>
