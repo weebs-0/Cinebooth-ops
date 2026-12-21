@@ -12,10 +12,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Verify www/index.html exists
-        run: |
-          ls -la
-          ls -la www
-          test -f www/index.html
+        run: test -f www/index.html
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -40,74 +37,30 @@ jobs:
 
       - name: Inject Android Alarm & Notification Permissions
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
-          content = manifest_path.read_text(encoding="utf-8")
-
-          perms = [
-              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
-              '<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />',
-              '<uses-permission android:name="android.permission.USE_EXACT_ALARM" />',
-              '<uses-permission android:name="android.permission.VIBRATE" />',
-              '<uses-permission android:name="android.permission.WAKE_LOCK" />',
-          ]
-          missing = [p for p in perms if p not in content]
-          if missing:
-              anchor = '<uses-permission android:name="android.permission.INTERNET" />'
-              addition = "\n    " + "\n    ".join(missing)
-              if anchor in content:
-                  content = content.replace(anchor, anchor + addition, 1)
-              else:
-                  content = content.replace("<application", addition + "\n\n    <application", 1)
-              manifest_path.write_text(content, encoding="utf-8")
-          PY
-
-      - name: Build Debug APK
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: CineBooth-Ops-Alarms-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-: Build CineBooth APK (With Background Alarms)
-on:
-  workflow_dispatch:
-  push:
-    branches: [ main ]
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Initialize Capacitor & Install Local Notifications
-        run: |
-          npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/local-notifications
-          npx cap init "CineBooth Ops" "com.cinebooth.ops" --web-dir=www
-          npx cap add android
-          npx cap sync android
-
-      - name: Inject Android Alarm & Notification Permissions
-        run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's/<uses-permission android:name="android.permission.INTERNET" \/>/<uses-permission android:name="android.permission.INTERNET" \/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" \/>\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" \/>\n    <uses-permission android:name="android.permission.USE_EXACT_ALARM" \/>\n    <uses-permission android:name="android.permission.VIBRATE" \/>\n    <uses-permission android:name="android.permission.WAKE_LOCK" \/>/' "$MANIFEST"
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(p, "utf8");
+            const perms = [
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.SCHEDULE_EXACT_ALARM",
+              "android.permission.USE_EXACT_ALARM",
+              "android.permission.VIBRATE",
+              "android.permission.WAKE_LOCK"
+            ];
+            const add = perms
+              .filter(perm => !xml.includes(perm))
+              .map(perm => `    <uses-permission android:name="${perm}" />`)
+              .join("\n");
+            if (add) {
+              const anchor = `<uses-permission android:name="android.permission.INTERNET" />`;
+              xml = xml.includes(anchor)
+                ? xml.replace(anchor, `${anchor}\n${add}`)
+                : xml.replace("<application", `${add}\n\n    <application`);
+              fs.writeFileSync(p, xml, "utf8");
+            }
+          '
 
       - name: Build Debug APK
         run: |
